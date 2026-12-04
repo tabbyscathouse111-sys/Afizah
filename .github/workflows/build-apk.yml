@@ -1,47 +1,120 @@
-name: Build APK dari Gemini Canvas
+name: Build Android APK - Aplikasir (VroopZ)
 
 on:
+  push:
+    branches: [ "main", "master" ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
-  build:
+  build-apk:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Ambil kode repository
-        uses: actions/checkout@v5
+      - name: Checkout Repository
+        uses: actions/checkout@v4
 
-      - name: Siapkan Node.js
-        uses: actions/setup-node@v5
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: "22"
 
-      - name: Siapkan Java JDK 21
+      - name: Setup Java JDK 17
         uses: actions/setup-java@v5
         with:
-          distribution: 'temurin'
-          java-version: '21'
+          distribution: "temurin"
+          java-version: "17"
 
-      - name: Siapkan folder web
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Dependencies and Prepare Offline Web Assets
         run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sudo apt-get update -y
+          sudo apt-get install -y imagemagick
           mkdir -p www
-          cp *.html www/index.html
+          if [ -f "index.html" ]; then
+            cp index.html www/index.html
+          elif [ -f "kasir-pos.html" ]; then
+            cp kasir-pos.html www/index.html
+          else
+            echo "ERROR: File index.html atau kasir-pos.html tidak ditemukan!"
+            exit 1
+          fi
 
-      - name: Rakit proyek Capacitor Android
+      - name: Bundle Offline CSS & Capacitor Android Project
         run: |
-          npm init -y
-          npm install @capacitor/core @capacitor/cli @capacitor/android
-          npx cap init "AplikasiCanvas" "com.canvas.app" --web-dir www
+          rm -f package.json package-lock.json
+          python3 -c 'import json; json.dump({"name":"aplikasir","version":"1.0.0","description":"Aplikasir by VroopZ","author":"VroopZ"}, open("package.json","w"), indent=2)'
+          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 tailwindcss@3
+          printf "@tailwind base;\n@tailwind components;\n@tailwind utilities;\n" > input.css
+          npx tailwindcss -i input.css -o www/tailwind.min.css --content "./www/index.html" --minify
+          python3 - << 'PY'
+          html = open("www/index.html", "r", encoding="utf-8").read()
+          if "https://cdn.tailwindcss.com" in html:
+              html = html.replace('<script src="https://cdn.tailwindcss.com"></script>', '<link rel="stylesheet" href="tailwind.min.css">')
+              html = html.replace("https://cdn.tailwindcss.com", "tailwind.min.css")
+          else:
+              html = html.replace("</head>", '<link rel="stylesheet" href="tailwind.min.css">\n</head>')
+          open("www/index.html", "w", encoding="utf-8").write(html)
+          PY
+          npx cap init "Aplikasir" "com.vroopz.aplikasir" --web-dir=www
           npx cap add android
 
-      - name: Compile menjadi file APK
+      - name: Inject Custom Logo (icon.png) and Offline Config
         run: |
+          python3 - << 'PY'
+          import os, glob, shutil, subprocess
+
+          candidates = ["icon.png", "ICON.png", "icon.jpg", "ICON.jpg", "icon.jpeg", "logo.png"]
+          icon_src = next((f for f in candidates if os.path.isfile(f)), None)
+          if not icon_src:
+              imgs = [f for f in glob.glob("*") if f.lower().endswith((".png", ".jpg", ".jpeg"))]
+              icon_src = imgs[0] if imgs else None
+
+          if icon_src:
+              subprocess.run(["convert", icon_src, "-auto-orient", "-resize", "1024x1024!", "PNG32:/tmp/icon_master.png"], check=True)
+              shutil.copy("/tmp/icon_master.png", "www/favicon.png")
+
+              adaptive_dir = "android/app/src/main/res/mipmap-anydpi-v26"
+              if os.path.exists(adaptive_dir):
+                  shutil.rmtree(adaptive_dir)
+
+              sizes = {
+                  "mipmap-mdpi": 48,
+                  "mipmap-hdpi": 72,
+                  "mipmap-xhdpi": 96,
+                  "mipmap-xxhdpi": 144,
+                  "mipmap-xxxhdpi": 192,
+              }
+              for folder, px in sizes.items():
+                  out_dir = f"android/app/src/main/res/{folder}"
+                  os.makedirs(out_dir, exist_ok=True)
+                  for name in ["ic_launcher.png", "ic_launcher_round.png", "ic_launcher_foreground.png"]:
+                      subprocess.run(["convert", "/tmp/icon_master.png", "-resize", f"{px}x{px}!", f"PNG32:{out_dir}/{name}"], check=True)
+
+              os.makedirs("android/app/src/main/res/drawable", exist_ok=True)
+              subprocess.run(["convert", "/tmp/icon_master.png", "-resize", "192x192!", "PNG32:android/app/src/main/res/drawable/ic_launcher_foreground.png"], check=True)
+
+          strings_path = "android/app/src/main/res/values/strings.xml"
+          if os.path.isfile(strings_path):
+              with open(strings_path, "w", encoding="utf-8") as f:
+                  f.write('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <string name="app_name">Aplikasir</string>\n    <string name="title_activity_main">Aplikasir</string>\n    <string name="package_name">com.vroopz.aplikasir</string>\n    <string name="custom_url_scheme">com.vroopz.aplikasir</string>\n    <string name="author_name">VroopZ</string>\n</resources>\n')
+          PY
+
+      - name: Build Debug APK
+        run: |
+          npx cap sync android
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleDebug --no-daemon
 
-      - name: Simpan hasil APK
-        uses: actions/upload-artifact@v5
+      - name: Upload Aplikasir APK
+        uses: actions/upload-artifact@v4
         with:
-          name: Aplikasi-Canvas-APK
+          name: Aplikasir-VroopZ-APK
           path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
