@@ -14,12 +14,12 @@ jobs:
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v4
 
-      - name: Setup Node.js 24
-        uses: actions/setup-node@v5
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
         with:
-          node-version: "24"
+          node-version: "22"
 
       - name: Setup Java JDK 17
         uses: actions/setup-java@v5
@@ -27,9 +27,12 @@ jobs:
           distribution: "temurin"
           java-version: "17"
 
-      - name: Prepare Android SDK & Web Assets
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Dependencies and Prepare Web Assets
         run: |
-          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null 2>&1 || true
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
           sudo apt-get update -y
           sudo apt-get install -y imagemagick
           mkdir -p www
@@ -42,30 +45,20 @@ jobs:
             exit 1
           fi
 
-      - name: Bundle Offline CSS & Capacitor Android Project
+      - name: Initialize Capacitor Android Project
         run: |
           rm -f package.json package-lock.json
           python3 -c 'import json; json.dump({"name":"aplikasir","version":"1.0.0","description":"Aplikasir by VroopZ","author":"VroopZ"}, open("package.json","w"), indent=2)'
-          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 tailwindcss@3
-          printf "@tailwind base;\n@tailwind components;\n@tailwind utilities;\n" > input.css
-          npx tailwindcss -i input.css -o www/tailwind.min.css --content "./www/index.html" --minify
-          python3 - << 'PY'
-          html = open("www/index.html", "r", encoding="utf-8").read()
-          if "https://cdn.tailwindcss.com" in html:
-              html = html.replace('<script src="https://cdn.tailwindcss.com"></script>', '<link rel="stylesheet" href="tailwind.min.css">')
-              html = html.replace("https://cdn.tailwindcss.com", "tailwind.min.css")
-          else:
-              html = html.replace("</head>", '<link rel="stylesheet" href="tailwind.min.css">\n</head>')
-          open("www/index.html", "w", encoding="utf-8").write(html)
-          PY
+          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
           npx cap init "Aplikasir" "com.vroopz.aplikasir" --web-dir=www
           npx cap add android
 
-      - name: Inject Custom Logo (icon.png) and App Info
+      - name: Inject Native Android PrinterBridge (Bluetooth SPP + Android PrintManager) & Custom Icon
         run: |
           python3 - << 'PY'
           import os, glob, shutil, subprocess
 
+          # 1. Pasang logo pribadi dari root repo (icon.png)
           candidates = ["icon.png", "ICON.png", "icon.jpg", "ICON.jpg", "icon.jpeg", "logo.png"]
           icon_src = next((f for f in candidates if os.path.isfile(f)), None)
           if not icon_src:
@@ -73,6 +66,7 @@ jobs:
               icon_src = imgs[0] if imgs else None
 
           if icon_src:
+              print(f"Memasang logo pribadi dari: {icon_src}")
               subprocess.run(["convert", icon_src, "-auto-orient", "-resize", "1024x1024!", "PNG32:/tmp/icon_master.png"], check=True)
               shutil.copy("/tmp/icon_master.png", "www/favicon.png")
 
@@ -96,22 +90,150 @@ jobs:
               os.makedirs("android/app/src/main/res/drawable", exist_ok=True)
               subprocess.run(["convert", "/tmp/icon_master.png", "-resize", "192x192!", "PNG32:android/app/src/main/res/drawable/ic_launcher_foreground.png"], check=True)
 
+          # 2. Update strings.xml
           strings_path = "android/app/src/main/res/values/strings.xml"
           if os.path.isfile(strings_path):
               with open(strings_path, "w", encoding="utf-8") as f:
-                  f.write('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <string name="app_name">Aplikasir</string>\n    <string name="title_activity_main">Aplikasir</string>\n    <string name="package_name">com.vroopz.aplikasir</string>\n    <string name="custom_url_scheme">com.vroopz.aplikasir</string>\n    <string name="author_name">VroopZ</string>\n</resources>\n')
-          PY
+                  f.write('''<?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">Aplikasir</string>
+              <string name="title_activity_main">Aplikasir</string>
+              <string name="package_name">com.vroopz.aplikasir</string>
+              <string name="custom_url_scheme">com.vroopz.aplikasir</string>
+              <string name="author_name">VroopZ</string>
+              <string name="copyright_notice">Copyright © 2026 VroopZ. All Rights Reserved.</string>
+          </resources>
+          ''')
 
-      - name: Build Debug APK
-        run: |
-          npx cap sync android
-          cd android
-          chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          # 3. Tambahkan Izin Bluetooth Printer & Queries Intent di AndroidManifest.xml
+          manifest_path = "android/app/src/main/AndroidManifest.xml"
+          if os.path.isfile(manifest_path):
+              with open(manifest_path, "r", encoding="utf-8") as f:
+                  manifest = f.read()
 
-      - name: Upload Aplikasir APK
-        uses: actions/upload-artifact@v5
-        with:
-          name: Aplikasir-VroopZ-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
+              perms = '''
+              <uses-permission android:name="android.permission.BLUETOOTH" />
+              <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
+              <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+              <uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
+              <queries>
+                  <package android:name="ru.a402d.rawbtprinter" />
+                  <package android:name="com.whatsapp" />
+                  <package android:name="com.whatsapp.w4b" />
+                  <intent>
+                      <action android:name="android.intent.action.SEND" />
+                      <data android:mimeType="text/plain" />
+                  </intent>
+              </queries>
+          '''
+              if "android.permission.BLUETOOTH_CONNECT" not in manifest:
+                  manifest = manifest.replace("</manifest>", perms + "\n</manifest>")
+                  with open(manifest_path, "w", encoding="utf-8") as f:
+                      f.write(manifest)
+
+          # 4. Suntikkan Native Java PrinterBridge (Bluetooth Classic SPP + Android PrintManager) ke MainActivity.java
+          java_dir = "android/app/src/main/java/com/vroopz/aplikasir"
+          os.makedirs(java_dir, exist_ok=True)
+          main_act_path = os.path.join(java_dir, "MainActivity.java")
+
+          java_code = '''package com.vroopz.aplikasir;
+
+          import android.Manifest;
+          import android.bluetooth.BluetoothAdapter;
+          import android.bluetooth.BluetoothDevice;
+          import android.bluetooth.BluetoothSocket;
+          import android.content.Context;
+          import android.content.pm.PackageManager;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.print.PrintAttributes;
+          import android.print.PrintDocumentAdapter;
+          import android.print.PrintManager;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import androidx.core.app.ActivityCompat;
+          import androidx.core.content.ContextCompat;
+          import com.getcapacitor.BridgeActivity;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+          import java.io.OutputStream;
+          import java.nio.charset.StandardCharsets;
+          import java.util.Set;
+          import java.util.UUID;
+
+          public class MainActivity extends BridgeActivity {
+              private static final UUID SPP_UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");
+
+              @Override
+              public void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  requestBluetoothPermissionsIfNeeded();
+                  if (this.bridge != null && this.bridge.getWebView() != null) {
+                      this.bridge.getWebView().addJavascriptInterface(new NativePrinterInterface(this), "AndroidPrinter");
+                  }
+              }
+
+              private void requestBluetoothPermissionsIfNeeded() {
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                      if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+                          ActivityCompat.requestPermissions(this, new String[]{
+                              Manifest.permission.BLUETOOTH_CONNECT,
+                              Manifest.permission.BLUETOOTH_SCAN
+                          }, 1001);
+                      }
+                  }
+              }
+
+              public class NativePrinterInterface {
+                  private final Context ctx;
+                  private WebView printWebView;
+
+                  public NativePrinterInterface(Context ctx) {
+                      this.ctx = ctx;
+                  }
+
+                  @JavascriptInterface
+                  public String getPairedBluetoothDevices() {
+                      JSONArray arr = new JSONArray();
+                      try {
+                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                              ContextCompat.checkSelfPermission(ctx, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+                              requestBluetoothPermissionsIfNeeded();
+                              JSONObject err = new JSONObject();
+                              err.put("error", "Izinkan akses Bluetooth di HP lalu tekan Scan BT lagi.");
+                              arr.put(err);
+                              return arr.toString();
+                          }
+                          BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+                          if (adapter == null) {
+                              JSONObject err = new JSONObject();
+                              err.put("error", "Perangkat tidak mendukung Bluetooth.");
+                              arr.put(err);
+                              return arr.toString();
+                          }
+                          Set<BluetoothDevice> paired = adapter.getBondedDevices();
+                          if (paired != null) {
+                              for (BluetoothDevice dev : paired) {
+                                  JSONObject obj = new JSONObject();
+                                  obj.put("name", dev.getName() != null ? dev.getName() : "Bluetooth Printer");
+                                  obj.put("mac", dev.getAddress());
+                                  arr.put(obj);
+                              }
+                          }
+                      } catch (Exception e) {
+                          try {
+                              JSONObject err = new JSONObject();
+                              err.put("error", "Error BT: " + e.getMessage());
+                              arr.put(err);
+                          } catch (Exception ignored) {}
+                      }
+                      return arr.toString();
+                  }
+
+                  @JavascriptInterface
+                  public String printBluetoothText(String macAddress, String receiptText) {
+                      BluetoothSocket socket = null;
+                      try {
+                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                              ContextCompat.checkSelfPermission(ctx, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.
